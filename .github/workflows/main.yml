@@ -20,7 +20,7 @@ jobs:
       - name: Use the newest files (also an update uploaded as a folder)
         shell: bash
         run: |
-          ver() { sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$1/android/app/src/main/python/mobile_app.py" 2>/dev/null; }
+          ver() { f="$1/android/app/src/main/python/mobile_app.py"; [ -f "$f" ] && sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$f" || true; }
           best="."; bv="$(ver .)"; echo "files in the repository root: version ${bv:-none}"
           for d in */; do
             d="${d%/}"; [ "$d" = android ] && continue
@@ -149,7 +149,7 @@ jobs:
       - name: Use the newest files (also an update uploaded as a folder)
         shell: bash
         run: |
-          ver() { sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$1/android/app/src/main/python/mobile_app.py" 2>/dev/null; }
+          ver() { f="$1/android/app/src/main/python/mobile_app.py"; [ -f "$f" ] && sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$f" || true; }
           best="."; bv="$(ver .)"; echo "files in the repository root: version ${bv:-none}"
           for d in */; do
             d="${d%/}"; [ "$d" = android ] && continue
