@@ -10,7 +10,7 @@ const OUT = process.argv[2] || '.';
   const p = await ctx.newPage();
   p.on('pageerror', e => errs.push(String(e))); p.on('console', m => { if (m.type()==='error') errs.push(m.text()); });
   p.on('dialog', d => d.dismiss());
-  await p.goto('http://127.0.0.1:8765/'); await p.waitForTimeout(2000);
+  await p.goto('http://127.0.0.1:8765/'); await p.waitForTimeout(2000); await p.evaluate(() => { S.ui.mode = 'expert'; saveUi(); applyMode(); }); await p.evaluate(() => setScreen('spec')); await p.waitForTimeout(300);
   await p.evaluate(() => api('set', {sim_gps: true}));
   await p.click('.pchip >> nth=7'); await p.waitForTimeout(1500);   // B3 DL
   await p.click('#tab-map'); await p.waitForTimeout(2500);
@@ -43,7 +43,8 @@ const OUT = process.argv[2] || '.';
   await p.screenshot({path: `${OUT}/m5_onimage.png`});
   // tap the named point
   const pt = await p.evaluate(() => { const q = MV.sv.points.find(x => x.kind === 'snap'); const [x, y] = toScr(mercX(q.lon), mercY(q.lat)); return [x, y]; });
-  await p.mouse.click(box.x + pt[0], box.y + pt[1]); await p.waitForTimeout(2000);
+  const box2 = await p.locator('#map').boundingBox();
+  await p.mouse.click(box2.x + pt[0], box2.y + pt[1]); await p.waitForTimeout(2000);
   await p.screenshot({path: `${OUT}/m6_point.png`});
   // a track point
   await p.click('#sheet-close');
