@@ -14,6 +14,26 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      # An update dragged to GitHub as ONE folder (instead of its contents)
+      # lands in a sub-folder and the build would quietly use the old files.
+      # Find such copies and build from the newest version.
+      - name: Use the newest files (also an update uploaded as a folder)
+        shell: bash
+        run: |
+          ver() { sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$1/android/app/src/main/python/mobile_app.py" 2>/dev/null; }
+          best="."; bv="$(ver .)"; echo "files in the repository root: version ${bv:-none}"
+          for d in */; do
+            d="${d%/}"; [ "$d" = android ] && continue
+            v="$(ver "$d")"; [ -z "$v" ] && continue
+            echo "a copy in the folder '$d': version $v"
+            if [ "$v" != "$bv" ] && [ "$(printf '%s\n%s\n' "$bv" "$v" | sort -V | tail -1)" = "$v" ]; then best="$d"; bv="$v"; fi
+          done
+          if [ "$best" != "." ]; then
+            echo "::warning::Built from the folder '$best' (version $bv): it was uploaded as a folder. Next time drag the CONTENTS of the folder to GitHub."
+            cp -rf "$best"/. .
+          fi
+          echo "BUILDING VERSION $(ver .)"
+
       # The libbladeRF + libusb sources travel as one archive, so the whole
       # project fits in a single drag-and-drop upload on github.com.
       - name: Unpack native sources
@@ -122,6 +142,26 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v5
+
+      # An update dragged to GitHub as ONE folder (instead of its contents)
+      # lands in a sub-folder and the build would quietly use the old files.
+      # Find such copies and build from the newest version.
+      - name: Use the newest files (also an update uploaded as a folder)
+        shell: bash
+        run: |
+          ver() { sed -n 's/^APP_VERSION = "\(.*\)"/\1/p' "$1/android/app/src/main/python/mobile_app.py" 2>/dev/null; }
+          best="."; bv="$(ver .)"; echo "files in the repository root: version ${bv:-none}"
+          for d in */; do
+            d="${d%/}"; [ "$d" = android ] && continue
+            v="$(ver "$d")"; [ -z "$v" ] && continue
+            echo "a copy in the folder '$d': version $v"
+            if [ "$v" != "$bv" ] && [ "$(printf '%s\n%s\n' "$bv" "$v" | sort -V | tail -1)" = "$v" ]; then best="$d"; bv="$v"; fi
+          done
+          if [ "$best" != "." ]; then
+            echo "::warning::Built from the folder '$best' (version $bv): it was uploaded as a folder. Next time drag the CONTENTS of the folder to GitHub."
+            cp -rf "$best"/. .
+          fi
+          echo "BUILDING VERSION $(ver .)"
 
       - uses: actions/setup-python@v6
         with:
