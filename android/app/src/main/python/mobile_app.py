@@ -15,6 +15,7 @@ Runs the same on a PC for testing:  python mobile_app.py --sim --port 8765
 """
 from __future__ import annotations
 
+import base64
 import json
 import math
 import os
@@ -38,6 +39,9 @@ import numpy as np                       # noqa: E402
 import workbench_core as wb              # noqa: E402
 import survey as sv
 import cellscan as cs                      # noqa: E402
+import npbrf_license as lic                # noqa: E402
+import plan as pl                          # noqa: E402
+import cloud as cl                         # noqa: E402
 
 # Bands in use in Israel that the desktop band plan does not list yet
 # (B5, B32 and NR n28). Added to the RUNNING copy only -- workbench_core.py
@@ -51,10 +55,11 @@ for _b in (("LTE B5 UL", 824e6, 849e6, "850 MHz"),
 
 APP_NAME = "NETLINE Spectrum Analyzer"
 PRODUCT = "NPBRF"            # the software's name in file names: NPBRF ANDR1.3 / NPBRF WIN1.3
-APP_VERSION = "1.3"
+APP_VERSION = "1.6"
 DESKTOP = False          # set by the Windows launcher (desktop edition)
 NATIVE_LOG = [""]        # Android: libbladeRF/libusb messages land in this file
-LAST_SEEN = [0.0]        # time of the UI's last request (desktop: close detection)
+LAST_SEEN = [0.0]
+DEVICE_RAW = [""]        # Android: ANDROID_ID from the activity; PC: the machine GUID        # time of the UI's last request (desktop: close detection)
 
 # The radio's reach. Desktop: 70 MHz - 6 GHz (bladeRF 2.0 micro).
 F_MIN, F_MAX = 70e6, 6000e6
@@ -148,6 +153,7 @@ class Controller:
             "traces": ["Live", "Max Hold", "Off", "Off"],
             "cal_offset": 0.0, "running": True, "port": 0,
             "survey": "", "sim_gps": False,
+            "plan": "", "cloud": {"enabled": False, "url": "", "token": ""},
             "cell": {"country": "IL", "disabled": [], "custom": [], "thr": 6.0,
                      "sweeps": 3, "save_empty": False, "site": ""},
             "track_interval": 2.0, "track_dist": 0.0,
@@ -157,6 +163,12 @@ class Controller:
         self._load_settings()
         self.presets = self._load_presets()
         self.missions = self._load_missions()
+        self.device_id = lic.pretty_id(DEVICE_RAW[0] or _machine_id())
+        self._lic = None
+        self._lic_day = ""
+        self._lic_err = ""
+        self.license_status()
+        self.cloud = cl.Cloud(self.files_dir, self._cloud_cfg, self._cloud_status)
 
     # ------------------------------------------------------------------ files
     def _settings_path(self):
@@ -557,13 +569,20 @@ class Controller:
 
     # --------------------------------------------------------------- reads
     def state(self) -> dict:
+        if not self.licensed():
+            st = self.license_status()
+            return {"locked": True, "app_name": APP_NAME, "product": PRODUCT, "version": APP_VERSION,
+                    "device_id": st["device_id"], "lic_error": st["error"]}
         s = self.settings
         src = self.src
         with self._lock:
             r = self._res
         msg = self._msg if time.time() - self._msg_t < 6 else ""
         return {
-            "app_name": APP_NAME, "product": PRODUCT,
+            "app_name": APP_NAME, "product": PRODUCT, "license": self._lic, "device_id": self.device_id,
+            "cloud": dict(self.cloud.status(), url=(self.settings.get("cloud") or {}).get("url", ""),
+                          token_set=bool((self.settings.get("cloud") or {}).get("token"))),
+            "plan": self.settings.get("plan", ""),
             "version": APP_VERSION,
             "core_version": wb.version_line(),
             "settings": s,
@@ -983,6 +1002,13 @@ class Controller:
             self.surveys.remove_base(sid)
         elif op == "export":
             return self.surveys.export(sid)
+        elif op in ("targets", "targets_import"):
+            s = self.surveys.load(sid)
+            cur = s.get("targets") or []
+            new = d.get("targets") if op == "targets" else cur + pl.parse_targets(d.get("text", ""))
+            s["targets"] = pl.clean_targets(new)
+            self.surveys.save(s)
+            return {"ok": True, "targets": s["targets"]}
         return {"ok": True}
 
     # ----------------------------------------------------------- captures
@@ -1026,6 +1052,179 @@ class Controller:
             traceback.print_exc()
             xlsx = ""
         return {"ok": True, "csv": stem + ".csv", "xlsx": xlsx}
+
+    # ----------------------------------------------------------------- cloud
+    def _cloud_cfg(self):
+        c = dict(self.settings.get("cloud") or {})
+        c["device"] = self.device_id
+        c["user"] = (self._lic or {}).get("name", "")
+        return c
+
+    def _cloud_status(self):
+        src = self.src
+        loc = self.location()
+        pr = self.plan_status() or {}
+        return {"device": self.device_id, "user": (self._lic or {}).get("name", ""),
+                "version": f"{PRODUCT} {APP_VERSION}", "desktop": DESKTOP,
+                "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "site": self.cell_cfg().get("site", ""),
+                "plan": f"{pr.get('done', 0)}/{pr.get('total', 0)}" if pr else "",
+                "radio": isinstance(src, wb.BladeRF) and not self._lost,
+                "simulator": isinstance(src, wb.Simulated),
+                "radio_error": (self._radio_error or "").split("\n")[0][:120],
+                "gps": (f"{loc['lat']:.6f},{loc['lon']:.6f} ±{loc.get('acc') or 0:.0f}m ({loc['src']})"
+                        if loc and loc.get("age", 99) < 60 else "no fix")}
+
+    def cloud_set(self, d: dict):
+        c = dict(self.settings.get("cloud") or {})
+        for k in ("enabled", "url", "token"):
+            if k in d:
+                c[k] = d[k] if k == "enabled" else str(d[k] or "").strip()
+        c["enabled"] = bool(c.get("enabled")) and bool(c.get("url"))
+        self.settings["cloud"] = c
+        self.save_settings_soon()
+        self.cloud.retry_now()
+        return {"ok": True, "cloud": {"enabled": c["enabled"], "url": c.get("url", ""), "token_set": bool(c.get("token"))},
+                "status": self.cloud.status()}
+
+    def _cloud_dir(self, folder, site, point=""):
+        """Queue every file of a folder (a cellular point)."""
+        try:
+            for fn in sorted(os.listdir(folder)):
+                fp = os.path.join(folder, fn)
+                if os.path.isfile(fp):
+                    self.cloud.add_file(fp, site, point)
+        except OSError:
+            pass
+
+    # ------------------------------------------------------------------ plan
+    def _plan_survey(self):
+        sid = self.settings.get("plan") or ""
+        if not sid:
+            return None
+        try:
+            s = self.surveys.load(sid)
+            s.setdefault("targets", [])
+            return s
+        except Exception:
+            return None
+
+    def plan_status(self):
+        s = self._plan_survey()
+        return pl.progress(s) if s else None
+
+    def plan_load(self, text: str) -> dict:
+        p = pl.read_plan(text)
+        sid = next((x["id"] for x in self.surveys.list()
+                    if self.surveys.load(x["id"]).get("plan_id") == p["id"]), None)
+        if sid is None:                      # first time: a survey for this plan
+            sid = self.surveys.create(p["name"])["id"]
+            b = p.get("base")
+            if b and b.get("data"):
+                self.surveys.set_base(sid, base64.b64decode(b["data"]), b.get("name", "plan.jpg"),
+                                      int(b.get("w", 0)), int(b.get("h", 0)))
+                if b.get("ctrl"):
+                    self.surveys.set_calib(sid, b["ctrl"])
+        s = self.surveys.load(sid)
+        s["plan_id"] = p["id"]
+        s["plan_notes"] = p.get("notes", "")
+        s["targets"] = p["targets"]
+        s["name"] = p["name"]
+        self.surveys.save(s)
+        self.settings["plan"] = sid
+        self.settings["survey"] = sid
+        self.cell_set({"site": cs.safe_name(p["name"]), "country": p.get("country") or self.cell_cfg()["country"]})
+        if p.get("cloud", {}).get("url"):
+            self.cloud_set({"enabled": True, "url": p["cloud"]["url"], "token": p["cloud"].get("token", "")})
+        self.save_settings_soon()
+        return {"ok": True, "plan": self.plan_status()}
+
+    def plan_export(self, d: dict) -> dict:
+        sid = d.get("sid") or self.settings.get("survey") or ""
+        s = self.surveys.load(sid)
+        s.setdefault("targets", [])
+        if not s["targets"]:
+            return {"ok": False, "error": "no points in this survey's plan"}
+        if not s.get("plan_id"):
+            s["plan_id"] = f"plan{int(time.time())}"
+        if "notes" in d:
+            s["plan_notes"] = str(d.get("notes") or "")
+        self.surveys.save(s)
+        base = None
+        if s.get("base") and s["base"].get("file"):
+            try:
+                with open(os.path.join(self.surveys._dir(sid), s["base"]["file"]), "rb") as fh:
+                    base = fh.read()
+            except OSError:
+                base = None
+        cloud = self.settings.get("cloud") if d.get("include_cloud") else None
+        p = pl.export_plan(s, base, d.get("country") or self.cell_cfg()["country"], s.get("plan_notes", ""), cloud)
+        path = os.path.join(self.capture_dir, f"{cs.safe_name(s['name'])} plan.npbplan")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(p, fh, ensure_ascii=False)
+        return {"ok": True, "path": path, "targets": len(p["targets"])}
+
+    # ------------------------------------------------------------ activation
+    def _lic_path(self, ext="lic"):
+        return os.path.join(self.files_dir, "license." + ext)
+
+    def _today(self) -> str:
+        """Today -- but never earlier than the latest day this app has seen,
+        so setting the clock back does not stretch a license."""
+        today = time.strftime("%Y-%m-%d")
+        seen = ""
+        try:
+            with open(self._lic_path("seen"), encoding="utf-8") as fh:
+                seen = fh.read().strip()
+        except OSError:
+            pass
+        if today > seen:
+            try:
+                with open(self._lic_path("seen"), "w", encoding="utf-8") as fh:
+                    fh.write(today)
+            except OSError:
+                pass
+            return today
+        return seen
+
+    def license_status(self) -> dict:
+        """Checked at start and again each new day (expiry)."""
+        today = self._today()
+        if self._lic_day != today:
+            self._lic_day = today
+            self._lic, self._lic_err = None, ""
+            try:
+                with open(self._lic_path(), encoding="utf-8") as fh:
+                    text = fh.read()
+                pin = ""
+                if os.path.isfile(self._lic_path("pin")):
+                    with open(self._lic_path("pin"), encoding="utf-8") as fh:
+                        pin = fh.read().strip()
+                r = lic.check(text, self.device_id, pin, today)
+                if r["ok"]:
+                    self._lic = r
+                else:
+                    self._lic_err = r["error"]
+            except FileNotFoundError:
+                pass
+            except Exception as exc:
+                self._lic_err = str(exc)
+        return {"licensed": self._lic is not None, "device_id": self.device_id,
+                "license": self._lic, "error": self._lic_err}
+
+    def licensed(self) -> bool:
+        return self.license_status()["licensed"]
+
+    def license_load(self, text: str, pin: str = "") -> dict:
+        r = lic.check(text, self.device_id, pin, self._today())
+        if not r["ok"]:
+            return r
+        with open(self._lic_path(), "w", encoding="utf-8") as fh:
+            fh.write(text)
+        with open(self._lic_path("pin"), "w", encoding="utf-8") as fh:
+            fh.write(str(pin or "").strip())
+        self._lic_day = ""
+        return {"ok": True, **self.license_status()}
 
     # ------------------------------------------------------- cellular survey
     # See cellscan.py for the logic. The page drives the sequence (it tunes,
@@ -1072,15 +1271,29 @@ class Controller:
         site = cs.safe_name(d.get("site") or plan["cfg"].get("site") or "Site")
         self.cell_set({"site": site})
         site_dir = os.path.join(self.cell_dir(), site)
-        n, pdir = cs.next_point_dir(site_dir, cs.safe_name(d.get("label") or "Point", 20))
+        target = None
+        ps = self._plan_survey()
+        if d.get("target") and ps:
+            target = next((t for t in ps.get("targets", []) if t["id"] == d["target"]), None)
+        if target:                           # "Point 3" = target 3 of the plan
+            n = target["n"]
+            pdir = os.path.join(site_dir, f"Point {n}")
+            k = 2
+            while os.path.exists(pdir):
+                pdir = os.path.join(site_dir, f"Point {n} ({k})")
+                k += 1
+        else:
+            n, pdir = cs.next_point_dir(site_dir, "Point")      # file names are English
         os.makedirs(pdir, exist_ok=True)
         loc = self.location()
+        if target and d.get("use_target_pos"):
+            loc = {"lat": target["lat"], "lon": target["lon"], "acc": None, "src": "plan", "age": 0, "t": time.time()}
         self._cell = {"id": f"c{int(time.time() * 1000)}", "site": site, "site_dir": site_dir,
                       "dir": pdir, "n": n, "label": os.path.basename(pdir),
                       "lang": d.get("lang", "en"), "t0": time.time(),
                       "loc0": loc if loc and loc.get("age", 99) <= 30 else None,
                       "bands": plan["bands"], "windows": plan["windows"],
-                      "cfg": plan["cfg"], "views": {}, "images": []}
+                      "cfg": plan["cfg"], "views": {}, "images": [], "target": target}
         return {"ok": True, "run": self._cell["id"], "n": n, "label": self._cell["label"],
                 "folder": pdir, "windows": plan["windows"], "bands": plan["bands"]}
 
@@ -1148,6 +1361,7 @@ class Controller:
         with open(path, "wb") as fh:
             fh.write(data)
         run["images"].append(name)
+        self.cloud.add_file(path, run["site"], run["label"])
         return {"ok": True, "path": path}
 
     def cell_finish(self, d: dict) -> dict:
@@ -1178,6 +1392,10 @@ class Controller:
         loc1 = self.location()
         locs = [x for x in (run["loc0"], loc1 if loc1 and loc1.get("age", 99) <= 30 else None) if x]
         loc = min(locs, key=lambda x: x.get("acc") or 999) if locs else None
+        if run["loc0"] and run["loc0"].get("src") == "plan":
+            loc = run["loc0"]                # the user confirmed: "I am at the point"
+        tg = run.get("target")
+        tdist = pl.distance_m(loc["lat"], loc["lon"], tg["lat"], tg["lon"]) if tg and loc else None
         when = run["t0"]
         he = run["lang"] == "he"
         aborted = bool(d.get("aborted"))
@@ -1191,6 +1409,10 @@ class Controller:
             "=" * 60,
             T("אתר", "Site") + f": {run['site']}",
             T("נקודה", "Point") + f": {run['label']}",
+            (T("נקודת תכנית", "Plan point") + f": {tg['n']} {tg['name']}  ({tg['lat']:.6f}, {tg['lon']:.6f})"
+             + ("  — " + (T("המיקום נלקח מהתכנית (אושר ע״י המשתמש)", "position taken from the plan (confirmed by the user)")
+                          if loc and loc.get("src") == "plan" else
+                          T(f"נמדד {tdist:.0f} מ׳ מהנקודה", f"measured {tdist:.0f} m from it")) if tdist is not None else "")) if tg else "",
             T("זמן", "Time") + ": " + time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(when)),
             T("מיקום", "Location") + ": " + (f"{loc['lat']:.7f}, {loc['lon']:.7f}" +
                                               (f"  ±{loc['acc']:.0f} m" if loc.get("acc") else "") +
@@ -1219,7 +1441,7 @@ class Controller:
                              f"ch {c['ch_dbm']:.1f} dBm  RSRP≈{c['rsrp']:.0f} dBm  SNR {c['snr']:.0f} dB  [{c['level']}]")
         lines += ["", T("תמונות (רק תצוגות שבהן נמצא אות)", "Pictures (only views where a signal was found)") + ":"]
         lines += [f"  {x}" for x in run["images"]] or ["  —"]
-        with open(os.path.join(run["dir"], "דוח - report.txt"), "w", encoding="utf-8-sig") as fh:
+        with open(os.path.join(run["dir"], "report.txt"), "w", encoding="utf-8-sig") as fh:
             fh.write("\n".join(x for x in lines if x is not None) + "\n")
         hdr = "site,point,time,lat,lon,acc_m,band,band_lo_mhz,band_hi_mhz,active,carrier_mhz,bw_mhz,tech,ch_dbm,rsrp_est_dbm,snr_db,level\n"
         rows = []
@@ -1236,7 +1458,7 @@ class Controller:
         body = "".join(",".join(str(x).replace(",", " ") for x in r) + "\n" for r in rows)
         with open(os.path.join(run["dir"], "data.csv"), "w", encoding="utf-8-sig") as fh:
             fh.write(hdr + body)
-        ssum = os.path.join(run["site_dir"], "סיכום אתר - site summary.csv")
+        ssum = os.path.join(run["site_dir"], "site_summary.csv")
         new = not os.path.isfile(ssum)
         with open(ssum, "a", encoding="utf-8-sig" if new else "utf-8") as fh:
             if new:
@@ -1252,14 +1474,17 @@ class Controller:
                 "views": [{"lo": v["lo"], "hi": v["hi"], "gain": v["gain"], "rbw": v["rbw"],
                            "floor_dbm": v.get("floor_used"), "overload": v["overload"], "carriers": len(v["car"])}
                           for v in views],
-                "bands": summ, "images": run["images"], "source": getattr(self.src, "info", ""),
+                "bands": summ, "images": run["images"], "photos": [], "source": getattr(self.src, "info", ""),
+                "target": tg, "target_distance_m": tdist,
                 "simulated": self._is_sim()}
         with open(os.path.join(run["dir"], "point.json"), "w", encoding="utf-8") as fh:
             json.dump(meta, fh, ensure_ascii=False, indent=1, default=float)
         # ---- map point (a survey named after the site)
         point = None
         try:
-            sid = next((x["id"] for x in self.surveys.list() if x.get("name") == run["site"]), None)
+            ps = self._plan_survey()
+            sid = ps["id"] if ps and cs.safe_name(ps["name"]) == run["site"] else \
+                next((x["id"] for x in self.surveys.list() if x.get("name") == run["site"]), None)
             if sid is None:
                 sid = self.surveys.create(run["site"])["id"]
             bv = max(views, key=lambda v: max([c["rsrp"] or -999 for c in v["car"]] or [-999]))
@@ -1271,15 +1496,32 @@ class Controller:
                       rbw=bv["rbw"], band_lo=None, band_hi=None,
                       band_dbm=best["best_rsrp"] if best else None,
                       peak_dbm=None, peak_hz=None, track=None, cell=cell,
-                      cell_site=run["site"], cell_dir=os.path.basename(run["dir"]), cell_images=run["images"])
+                      cell_site=run["site"], cell_dir=os.path.basename(run["dir"]), cell_images=run["images"],
+                      cell_photos=[], target=tg["id"] if tg else None)
             pt["t"] = when
             head = {"point": pt, "modes": ["Max Hold", "Average"], "signals": [],
                     "center": pt["center"], "span": pt["span"], "rbw": pt["rbw"]}
             point = self.surveys.add_point(sid, pt, sv.pack(head, f2, [mx2[0], mn2[0]]))
             meta["map"] = {"sid": sid, "id": point["id"]}
+            with open(os.path.join(run["dir"], "point.json"), "w", encoding="utf-8") as fh:
+                json.dump(meta, fh, ensure_ascii=False, indent=1, default=float)
         except Exception:
             traceback.print_exc()
+        # cloud: the point's files (pictures already went one by one), the site
+        # summary, and one live row for the sheet
+        for fn in ("report.txt", "data.csv", "point.json"):
+            self.cloud.add_file(os.path.join(run["dir"], fn), run["site"], run["label"])
+        self.cloud.add_file(ssum, run["site"], "")
+        self.cloud.add_row("point", run["site"], run["label"], {
+            "time": tstr, "lat": loc["lat"] if loc else None, "lon": loc["lon"] if loc else None,
+            "acc": loc.get("acc") if loc else None, "pos": loc["src"] if loc else "none",
+            "target": f"{tg['n']} {tg['name']}" if tg else "", "aborted": aborted,
+            "active": f"{len(active)}/{len(summ)}", "bands": ", ".join(b["name"] for b in active),
+            "nr5g": ", ".join(b["name"] for b in nr),
+            "best": f"{best['name']} {best['best_rsrp']:.0f} dBm" if best else "",
+            "pictures": len(run["images"]), "simulated": self._is_sim()})
         return {"ok": True, "site": run["site"], "label": run["label"], "n": run["n"], "folder": run["dir"],
+                "target": tg, "target_distance_m": tdist, "plan": self.plan_status(),
                 "location": loc, "bands": [{k: v for k, v in b.items()} for b in summ],
                 "images": run["images"], "map": meta.get("map"), "aborted": aborted}
 
@@ -1299,6 +1541,7 @@ class Controller:
                             m = json.load(fh)
                         pts.append({"label": pd, "n": m.get("n", 0), "time": m.get("time"),
                                     "location": m.get("location"), "images": m.get("images", []),
+                                    "photos": m.get("photos", []), "target": m.get("target"),
                                     "bands": [{k: b[k] for k in ("key", "name", "active", "n", "best_rsrp", "best_tech", "level")}
                                               for b in m.get("bands", [])]})
                     except Exception:
@@ -1313,6 +1556,39 @@ class Controller:
         if not os.path.isfile(p):
             raise FileNotFoundError(name)
         return p
+
+    def cell_photo(self, site, point, data: bytes) -> dict:
+        """A photo the user took at the point (where/how he measured)."""
+        pd = os.path.join(self.cell_dir(), os.path.basename(site), os.path.basename(point))
+        if not os.path.isdir(pd):
+            return {"ok": False, "error": "no such point"}
+        k = 1
+        while os.path.exists(os.path.join(pd, f"photo_{k:02d}.jpg")):
+            k += 1
+        name = f"photo_{k:02d}.jpg"
+        with open(os.path.join(pd, name), "wb") as fh:
+            fh.write(data)
+        pj = os.path.join(pd, "point.json")
+        try:
+            with open(pj, encoding="utf-8") as fh:
+                m = json.load(fh)
+            m.setdefault("photos", []).append(name)
+            with open(pj, "w", encoding="utf-8") as fh:
+                json.dump(m, fh, ensure_ascii=False, indent=1, default=float)
+            with open(os.path.join(pd, "report.txt"), "a", encoding="utf-8") as fh:
+                fh.write(f"Photo: {name}  ({time.strftime('%Y-%m-%d %H:%M:%S')})\n")
+            mp = m.get("map") or {}
+            if mp.get("sid"):
+                s = self.surveys.load(mp["sid"])
+                for q in s["points"]:
+                    if q["id"] == mp.get("id"):
+                        q.setdefault("cell_photos", []).append(name)
+                self.surveys.save(s)
+        except Exception:
+            traceback.print_exc()
+        self.cloud.add_file(os.path.join(pd, name), os.path.basename(site), os.path.basename(point))
+        self.cloud.add_file(pj, os.path.basename(site), os.path.basename(point))
+        return {"ok": True, "name": name}
 
     def cell_export(self, site) -> dict:
         import zipfile
@@ -1504,6 +1780,8 @@ class Controller:
             with open(stem + ".json", "w", encoding="utf-8") as fh:
                 json.dump(log, fh, ensure_ascii=False, default=float)
             files.append(stem + ".json")
+        for fp in files:
+            self.cloud.add_file(fp, "Recordings", "")
         return {"ok": True, "base": base, "files": files, "location": loc,
                 "point": point, "sid": sid,
                 "band_dbm": band, "peak_dbm": pdb, "peak_hz": phz}
@@ -1513,6 +1791,7 @@ class Controller:
         path = os.path.join(self.capture_dir, base)
         with open(path, "wb") as fh:
             fh.write(data)
+        self.cloud.add_file(path, "Recordings", "")
         return {"ok": True, "path": path}
 
     def list_captures(self):
@@ -1581,12 +1860,27 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(n) if n else b""
 
+    # Locked (no valid license): only the lock screen works.
+    _OPEN_GET = ("/api/state", "/api/license")
+    _OPEN_POST = ("/api/license", "/api/desktop")
+
+    def _locked(self, path, post):
+        if not path.startswith("/api/"):
+            return False
+        if path in (self._OPEN_POST if post else self._OPEN_GET):
+            return False
+        return not self.ctl.licensed()
+
     def do_GET(self):
         LAST_SEEN[0] = time.time()
         u = urlparse(self.path)
         q = parse_qs(u.query)
         c = self.ctl
+        if self._locked(u.path, False):
+            return self._json({"error": "locked", "locked": True}, 403)
         try:
+            if u.path == "/api/license":
+                return self._json(c.license_status())
             if u.path == "/api/state":
                 return self._json(c.state())
             if u.path == "/api/frame":
@@ -1607,6 +1901,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(c.location())
             if u.path == "/api/missions":
                 return self._json(c.missions)
+            if u.path == "/api/plan":
+                return self._json(c.plan_status() or {})
             if u.path == "/api/cell_plan":
                 return self._json(c.cell_plan())
             if u.path == "/api/cell_sites":
@@ -1649,6 +1945,8 @@ class Handler(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = parse_qs(u.query)
         c = self.ctl
+        if self._locked(u.path, True):
+            return self._json({"error": "locked", "locked": True}, 403)
         try:
             if u.path == "/api/blob":
                 sid = q.get("sid", [""])[0]
@@ -1660,6 +1958,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._json({"ok": True, "path": path})
                 return self._json(c.save_blob(q.get("name", [""])[0],
                                               self._body()))
+            if u.path == "/api/cell_photo":
+                return self._json(c.cell_photo(q["site"][0], q["point"][0], self._body()))
             if u.path == "/api/cell_img":
                 return self._json(c.cell_image(q["run"][0], q["name"][0], self._body()))
             if u.path == "/api/point_jpg":
@@ -1710,6 +2010,21 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(c.save_csv())
             if op == "record":
                 return self._json(c.record(d))
+            if op == "plan_load":
+                return self._json(c.plan_load(d.get("text", "")))
+            if op == "plan_export":
+                return self._json(c.plan_export(d))
+            if op == "plan_select":
+                c.settings["plan"] = d.get("sid", "")
+                c.save_settings_soon()
+                return self._json({"ok": True, "plan": c.plan_status()})
+            if op == "cloud_cfg":
+                return self._json(c.cloud_set(d))
+            if op == "cloud_test":
+                return self._json(c.cloud.ping())
+            if op == "cloud_retry":
+                c.cloud.retry_now()
+                return self._json({"ok": True, "status": c.cloud.status()})
             if op == "cell_cfg":
                 return self._json(c.cell_set(d))
             if op == "cell_start":
@@ -1724,7 +2039,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(c.cell_delete_point(d.get("site", ""), d.get("point", "")))
             if op == "mission":
                 return self._json({"ok": True, "missions": c.mission_op(d)})
+            if op == "license":
+                return self._json(c.license_load(d.get("text", ""), d.get("pin", "")))
             if op == "desktop":
+                if not c.licensed() and d.get("op") not in ("pick_license", "keep_awake"):
+                    return self._json({"error": "locked", "locked": True}, 403)
                 return self._json(desktop_op(c, d))
             if op == "location":
                 c.set_location(d.get("lat"), d.get("lon"), d.get("acc"),
@@ -1848,6 +2167,18 @@ def desktop_op(c, d):
             os.makedirs(dst_dir, exist_ok=True)
             shutil.copyfile(p, os.path.join(dst_dir, "hostedxA4.rbf"))
             return {"ok": True, "path": p}
+        if op == "pick_text":
+            p = _tk_dialog("open", filetypes=[("NPBRF plan / KML / CSV", "*.npbplan *.kml *.csv *.txt"), ("All files", "*.*")])
+            if not p:
+                return {"ok": False, "cancelled": True}
+            with open(p, encoding="utf-8-sig", errors="replace") as f:
+                return {"ok": True, "text": f.read(), "name": os.path.basename(p)}
+        if op == "pick_license":
+            p = _tk_dialog("open", filetypes=[("NPBRF license", "*.lic"), ("All files", "*.*")])
+            if not p:
+                return {"ok": False, "cancelled": True}
+            with open(p, encoding="utf-8") as f:
+                return {"ok": True, "text": f.read()}
         if op == "pick_presets":
             p = _tk_dialog("open", filetypes=[("Presets", "*.json"), ("All files", "*.*")])
             if not p:
@@ -1860,6 +2191,27 @@ def desktop_op(c, d):
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
     return {"ok": False, "error": "unknown op"}
+
+
+def _machine_id() -> str:
+    """A stable ID for this computer (the PC edition; Android passes ANDROID_ID)."""
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Cryptography",
+                           0, winreg.KEY_READ | getattr(winreg, "KEY_WOW64_64KEY", 0))
+        return "WIN:" + str(winreg.QueryValueEx(k, "MachineGuid")[0])
+    except Exception:
+        pass
+    for p in ("/etc/machine-id", "/var/lib/dbus/machine-id"):
+        try:
+            with open(p) as fh:
+                v = fh.read().strip()
+            if v:
+                return "LNX:" + v
+        except OSError:
+            pass
+    import uuid
+    return "MAC:%012x" % uuid.getnode()
 
 
 def _tail(path, n=14):
@@ -1892,9 +2244,11 @@ _CTL = None
 
 def start_server(files_dir: str, web_root: str, port: int = 0,
                  lib_path: str = "", force_sim: bool = False,
-                 usb_fd: int = -1, tz: str = "") -> int:
+                 usb_fd: int = -1, tz: str = "", device_id: str = "") -> int:
     """Entry point used by Android (and by the PC runner). Returns the port."""
     global _SERVER, _CTL
+    if device_id:
+        DEVICE_RAW[0] = "AND:" + str(device_id)
     if tz:
         # Android does not hand its time zone to native processes; without
         # this every timestamp (file names, survey times) would be UTC.

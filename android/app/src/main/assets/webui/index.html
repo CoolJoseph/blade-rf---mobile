@@ -10,6 +10,7 @@
 </head>
 <body>
 <div id="app">
+  <section id="lockview" class="hidden"></section>
   <section id="homeview" class="hidden">
     <div class="home-head">
       <div class="home-title" dir="ltr"><img class="home-logo" src="netline_logo.png" alt="NETLINE">
@@ -112,6 +113,7 @@
         <button id="m-survey" class="mchip">📁 <span id="m-survey-name">…</span></button>
         <span class="grow"></span>
         <span id="m-gps" class="mchip gps">GPS</span>
+        <button id="m-plan" class="mchip plan-btn">📋</button>
         <button id="m-layers" class="mchip">⚙︎</button>
       </div>
       <div id="m-banner" class="hidden"></div>
@@ -139,11 +141,13 @@
 </div>
 <script src="i18n.js"></script>
 <script src="desktop.js"></script>
+<script src="lock.js"></script>
 <script src="app.js"></script>
 <script src="map.js"></script>
 <script src="record.js"></script>
 <script src="missions.js"></script>
 <script src="cell.js"></script>
+<script src="planui.js"></script>
 <script src="screens.js"></script>
 </body>
 </html>

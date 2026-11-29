@@ -11,8 +11,8 @@ android {
         applicationId = "com.netline.bladerfmobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.3"
+        versionCode = 16
+        versionName = "1.6"
         ndk {
             // arm64 = every current phone; x86_64 = the Android Studio emulator
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -76,6 +76,7 @@ chaquopy {
         System.getenv("CHAQUOPY_PYTHON")?.let { buildPython(it) }
         pip {
             install("numpy")
+            install("certifi")      // HTTPS certificates for the cloud upload
         }
     }
 }

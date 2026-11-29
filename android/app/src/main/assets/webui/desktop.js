@@ -28,6 +28,14 @@ if (DESKTOP) {
       const r = await post({op: 'pick_fpga'});
       if (r.ok) { say('FPGA ✓ ' + r.path); this.requestUsb(); } else if (r.error) say(r.error);
     },
+    async pickText() {
+      const r = await post({op: 'pick_text'});
+      if (r.ok && window.onTextPicked) window.onTextPicked(r.text); else if (r.error) say(r.error);
+    },
+    async pickLicense() {
+      const r = await post({op: 'pick_license'});
+      if (r.ok && window.onLicensePicked) window.onLicensePicked(r.text); else if (r.error) say(r.error);
+    },
     async pickPresets() {
       const r = await post({op: 'pick_presets'});
       if (r.ok && window.onPresetsPicked) window.onPresetsPicked(r.text); else if (r.error) say(r.error);

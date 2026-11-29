@@ -44,6 +44,21 @@ def post(op, o=None):
 
 try:
     time.sleep(2.5)
+    # activation: locked until a license for THIS device is loaded
+    st0 = get("/api/state")
+    check("locked without a license", st0.get("locked") is True and len(st0["device_id"]) == 19)
+    try:
+        U.urlopen(base + "/api/frame?since=-1"); blocked = False
+    except U.HTTPError as e:
+        blocked = e.code == 403
+    check("data blocked while locked", blocked)
+    check("a forged license is refused", not post("license", {"text": json.dumps({"product": "NPBRF", "device": st0["device_id"], "sig": "0x1234"})})["ok"])
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import license_for_tests
+    if not license_for_tests.activate(base):
+        print("SKIP: no administrator key (NPBRF_KEY) -- the rest needs an activated app")
+        raise SystemExit(0)            # the finally below stops the engine
+    check("activated with a license for this device", get("/api/license")["licensed"])
     st = get("/api/state")
     check("state answers", st["source"]["sim"] is True)
     check("default presets loaded", len(st["presets"]) >= 10, f"{len(st['presets'])}")
@@ -195,7 +210,7 @@ try:
 
     # v1.2: name/version, recordings, missions
     st = get("/api/state")
-    check("app name + version in state", st.get("app_name") == "NETLINE Spectrum Analyzer" and st.get("version") == "1.3")
+    check("app name + version in state", st.get("app_name") == "NETLINE Spectrum Analyzer" and st.get("version") == "1.6")
     post("location", {"lat": 32.1, "lon": 34.8, "acc": 6, "src": "gps"})
     rr = post("record", {"base": "REC test", "name": "Roof", "data": True, "log": True, "map": True,
                          "markers": [{"label": "M1", "hz": 2.45e9, "dbm": -40}]})
@@ -236,11 +251,73 @@ try:
     check("cell view analysed", v["ok"] and "carriers" in v)
     fin = post("cell_finish", {"run": st0["run"]})
     check("cell point files", fin["ok"] and os.path.isfile(os.path.join(fin["folder"], "data.csv")) and
-          os.path.isfile(os.path.join(fin["folder"], "דוח - report.txt")))
+          os.path.isfile(os.path.join(fin["folder"], "report.txt")))
     check("cell point on the map", fin["map"] and any(p.get("cell") for p in get("/api/survey?id=" + fin["map"]["sid"])["points"]))
     check("cell sites list", any(s["site"] == "Test site" and s["points"] for s in get("/api/cell_sites")))
     ex = post("cell_export", {"site": "Test site"})
     check("cell site export zip", ex["ok"] and os.path.getsize(ex["path"]) > 100)
+
+    # v1.6: plan (targets, KML import, export/load), photos, cloud upload
+    import threading as _th
+    from http.server import BaseHTTPRequestHandler as _BH, HTTPServer as _HS
+    got = []
+    class _Rx(_BH):            # behaves like Google Apps Script: POST -> 302 -> GET answer
+        def log_message(self, *a): pass
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            ok = body.get("token") == "T0K"
+            got.append(body)
+            self.server.answer = {"ok": ok} if ok else {"ok": False, "error": "wrong token"}
+            self.send_response(302); self.send_header("Location", "/answer"); self.send_header("Content-Length", "0"); self.end_headers()
+        def do_GET(self):
+            b = json.dumps(self.server.answer).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    rx = _HS(("127.0.0.1", 0), _Rx); rx.answer = {"ok": True}
+    _th.Thread(target=rx.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{rx.server_address[1]}/exec"
+    r = post("cloud_cfg", {"enabled": True, "url": url, "token": "bad"})
+    check("cloud: wrong token reported", not post("cloud_test")["ok"])
+    post("cloud_cfg", {"token": "T0K"})
+    check("cloud: test connection", post("cloud_test")["ok"] and got and got[-1]["type"] == "ping")
+    sid = post("survey", {"op": "create", "name": "Lima prison"})["id"]
+    kml = ('<kml><Document><Placemark><name>Gate A</name><Point><coordinates>34.7801,32.0701,0</coordinates></Point></Placemark>'
+           '<Placemark><name>Yard</name><Point><coordinates>34.7810,32.0710</coordinates></Point></Placemark></Document></kml>')
+    tg = post("survey", {"op": "targets_import", "id": sid, "text": kml})["targets"]
+    tg = post("survey", {"op": "targets_import", "id": sid, "text": "name,lat,lon\nRoof,32.0705,34.7805"})["targets"]
+    check("plan: KML + CSV import", [t["name"] for t in tg] == ["Gate A", "Yard", "Roof"] and tg[2]["n"] == 3)
+    ex = post("plan_export", {"sid": sid, "notes": "stand by the window", "include_cloud": True})
+    ptxt = open(ex["path"], encoding="utf-8").read()
+    check("plan: export file", ex["ok"] and json.loads(ptxt)["cloud"]["url"] == url and len(json.loads(ptxt)["targets"]) == 3)
+    post("cloud_cfg", {"enabled": False})
+    ld = post("plan_load", {"text": ptxt})
+    check("plan: load sets plan, site and cloud", ld["ok"] and ld["plan"]["total"] == 3 and ld["plan"]["done"] == 0
+          and get("/api/state")["cloud"]["enabled"] and get("/api/cell_plan")["cfg"]["site"] == "Lima prison")
+    check("plan: loading again keeps the same survey", post("plan_load", {"text": ptxt})["plan"]["sid"] == ld["plan"]["sid"])
+    t2 = ld["plan"]["targets"][1]
+    st2 = post("cell_start", {"site": "Lima prison", "label": "Point", "lang": "en", "target": t2["id"], "use_target_pos": True})
+    post("set", {"center": st2["windows"][0]["center"], "span": 100e6}); time.sleep(2.0)
+    post("cell_view", {"run": st2["run"], "idx": 0})
+    f2 = post("cell_finish", {"run": st2["run"]})
+    check("plan: sample linked to target 2 at the plan position", f2["ok"] and f2["label"] == "Point 2"
+          and f2["location"]["src"] == "plan" and abs(f2["location"]["lat"] - 32.0710) < 1e-9 and f2["plan"]["done"] == 1)
+    rep_txt = open(os.path.join(f2["folder"], "report.txt"), encoding="utf-8-sig").read()
+    check("plan: report names the plan point", "Plan point: 2 Yard" in rep_txt and "position taken from the plan" in rep_txt)
+    ph = U.urlopen(U.Request(base + "/api/cell_photo?site=Lima%20prison&point=Point%202", data=b"\xff\xd8fakejpeg", method="POST"))
+    phr = json.load(ph)
+    check("photo saved in the point folder", phr["ok"] and os.path.isfile(os.path.join(f2["folder"], phr["name"])))
+    check("photo listed with the point", any("photo_01.jpg" in p.get("photos", []) for s_ in get("/api/cell_sites") for p in s_["points"] if s_["site"] == "Lima prison"))
+    c0 = len(got)
+    post("cloud_retry"); t0 = time.time()
+    while time.time() - t0 < 25 and get("/api/state")["cloud"]["pending"]:
+        time.sleep(0.5)
+    kinds = [g["type"] for g in got]
+    names = [g.get("name") for g in got if g["type"] == "file"]
+    check("cloud: outbox emptied", get("/api/state")["cloud"]["pending"] == 0, get("/api/state")["cloud"])
+    check("cloud: point row + files + photo sent", "point" in kinds and "report.txt" in names and "photo_01.jpg" in names, names)
+    fb = next(g for g in got if g.get("name") == "photo_01.jpg")
+    import base64 as _b64
+    check("cloud: file content intact", _b64.b64decode(fb["data"]) == b"\xff\xd8fakejpeg" and fb["site"] == "Lima prison" and fb["point"] == "Point 2")
+    post("cloud_cfg", {"enabled": False}); rx.shutdown()
 
     # USB fd path without a library does not crash; falls back to simulator
     r = post("usbfd", {"fd": -1, "connect": True})

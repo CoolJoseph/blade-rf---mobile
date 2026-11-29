@@ -663,6 +663,11 @@ function updateStatus() {
   cond('calx', fr && fr.h.cal_extrap && src && src.radio, 'orange', t('st_calx'));
   cond('held', S.set && !S.set.running, 'orange', t('st_held'));
   cond('sim', src && src.sim, 'orange', t('al_sim'), t('al_sim_d'));
+  const L = S.st && S.st.license, dl = L ? L.days_left : null;
+  cond('licexp', dl != null && dl <= 14, dl != null && dl <= 3 ? 'red' : 'orange',
+    t('lic_soon').replace('{n}', dl), t('lic_soon_d').replace('{d}', L ? L.expires : ''));
+  const C = S.st && S.st.cloud;
+  cond('cloud', C && C.enabled && C.error && C.pending > 0, 'orange', t('cl_problem').replace('{n}', C ? C.pending : 0), C && C.error);
   if (fr) $('st-rate').textContent = `${fr.h.rate.toFixed(fr.h.rate < 10 ? 1 : 0)} ${t('sweeps')} · ${fr.h.segments} ${t('seg')}`;
   const msg = S.st && S.st.message;
   if (msg && msg !== S._lastMsg) { notify(msg, /disconnect|unplug|lost/i.test(msg) ? 'red' : 'blue', 5000); }
@@ -717,11 +722,12 @@ function openPanel(name) {
   for (const k of document.querySelectorAll('.key[data-panel]')) k.classList.toggle('on', k.dataset.panel === name);
   $('sheet').style.setProperty('--acc', `var(${PANEL_ACC[name] || '--tune'})`);
   $('sheet').classList.remove('hidden');
+  document.body.classList.add('sheet-open');
   renderPanel();
   if (name === 'signals') refreshSignals();
 }
 function closePanel() {
-  S.panel = null; $('sheet').classList.add('hidden');
+  S.panel = null; $('sheet').classList.add('hidden'); document.body.classList.remove('sheet-open');
   for (const k of document.querySelectorAll('.key[data-panel]')) k.classList.remove('on');
   S.dirty = true;
 }
@@ -973,6 +979,12 @@ const PANELS = {
 
   settings(b) {
     if (typeof locStatusBox === 'function') b.append(locStatusBox());
+    b.append(cloudBox());
+    const L = S.st.license || {};
+    b.append(box(t('lic_box'), h('div', {cls: 'kv'},
+      h('b', null, t('lic_to')), h('span', null, L.name || '—'),
+      h('b', null, t('lic_exp')), h('span', {dir: 'ltr'}, L.expires || t('lic_never')),
+      h('b', null, t('lic_dev')), h('span', {dir: 'ltr', cls: 'mono'}, S.st.device_id || ''))));
     b.append(box(t('language'), h('div', {cls: 'seg'},
       btn('עברית', () => setLang('he'), 'sm' + (S.ui.lang === 'he' ? ' on' : '')),
       btn('English', () => setLang('en'), 'sm' + (S.ui.lang === 'en' ? ' on' : '')))));
@@ -982,6 +994,34 @@ const PANELS = {
     b.append(box(null, h('div', {cls: 'note'}, t('gesture_note'))));
   },
 };
+
+// ----------------------------------------------------------------- cloud
+function cloudLine(C) {
+  if (!C || !C.enabled) return t('cl_off');
+  const last = C.last_ok ? new Date(C.last_ok * 1000).toLocaleTimeString() : '—';
+  return `${C.pending ? '⏳ ' + C.pending + ' ' + t('cl_waiting') : '✓ ' + t('cl_all_up')} · ${t('cl_last')} ${last}` + (C.error ? ` · ⚠ ${C.error}` : '');
+}
+function cloudBox() {
+  const C = S.st.cloud || {};
+  const expert = S.ui.mode !== 'field';
+  const out = box('☁ ' + t('cl_title'), h('div', {cls: 'note'}, cloudLine(C)));
+  if (!expert) { out.append(btn(t('cl_retry'), async () => { await api('cloud_retry'); notify('☁', 'blue'); }, 'sm')); return out; }
+  const en = h('input', {type: 'checkbox'}); en.checked = !!C.enabled;
+  const url = h('input', {type: 'text', cls: 'ltr', value: C.url || '', placeholder: 'https://script.google.com/macros/s/…/exec', style: 'width:100%'});
+  const tok = h('input', {type: 'password', placeholder: C.token_set ? '••••••••' : 'TOKEN', style: 'width:100%'});
+  const saveC = async () => {
+    const d = {enabled: en.checked, url: url.value.trim()}; if (tok.value) d.token = tok.value;
+    const r = await api('cloud_cfg', d); S.st.cloud = Object.assign({}, S.st.cloud, r.status, {enabled: r.cloud.enabled, url: r.cloud.url, token_set: r.cloud.token_set});
+    notify(r.cloud.enabled ? '☁ ' + t('cl_on') : t('cl_off'), 'blue'); renderPanel();
+  };
+  out.append(h('label', {style: 'display:flex;gap:8px;align-items:center;margin:6px 0'}, en, t('cl_enable')),
+    row(t('cl_url'), url), row('TOKEN', tok),
+    h('div', {cls: 'seg'}, btn(t('save'), saveC, 'prim'),
+      btn(t('cl_test'), async () => { await saveC(); const r = await api('cloud_test'); notify(r.ok ? '☁ ✓ ' + t('cl_test_ok') : '☁ ✕ ' + r.error, r.ok ? 'blue' : 'red', 8000); }),
+      btn(t('cl_retry'), async () => { await api('cloud_retry'); notify('☁', 'blue'); })),
+    h('div', {cls: 'note'}, t('cl_note')));
+  return out;
+}
 
 // --------------------------------------------------------------- signals
 let sigTimer = 0;
@@ -1209,6 +1249,7 @@ document.addEventListener('pointerup', () => clearTimeout(tipT));
 async function pollState() {
   try {
     const st = await getJSON('/api/state');
+    if (st.locked) { location.reload(); return; }        // the license ran out meanwhile
     S.st = st;
     // a state fetched while our own change was still on its way is stale
     if (!S.set || (!Object.keys(pendingSet).length && Date.now() - (S._setT || 0) > 1200)) S.set = st.settings;
@@ -1220,6 +1261,7 @@ async function pollState() {
 async function boot() {
   let st = null;
   for (let i = 0; i < 100 && !st; i++) { try { st = await getJSON('/api/state'); } catch (e) { await sleep(200); } }
+  if (st.locked) { S.locked = true; showLock(st); return; }     // not activated on this device
   S.st = st; S.set = st.settings; S.presets = st.presets;
   Object.assign(S.ui, st.settings.ui || {});
   S.view = {c: st.settings.center, s: st.settings.span};

@@ -32,7 +32,7 @@ const fs = require('fs');
   ok(last && last.ok, 'no result');
   ok(last && last.bands.filter(b => b.active).length >= 5, 'too few active bands: ' + JSON.stringify(last && last.bands.map(b => [b.name, b.active])));
   ok(last && last.images.length >= 5 && last.images.length <= 8, 'pictures: ' + (last && last.images.length));
-  ok(last && last.label === 'נקודה 2', 'label ' + (last && last.label));
+  ok(last && last.label === 'Point 2', 'label ' + (last && last.label));
   await p.locator('#cell-body .list .li').first().click(); await p.waitForTimeout(1200);
   await p.screenshot({path: `${out}/c5_point_modal.png`});
   await p.locator('#modal .modal-actions .btn.prim').click();

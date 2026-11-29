@@ -199,7 +199,7 @@ async function runMission(m, confirmed) {
       for (let k = 0; k < list.length; k++) {
         if (R.stop) break outer;
         const p = list[k];
-        R.i = k + 1; R.band = p ? presetName(p) : t('ms_current'); R.wait = 0; updateRunbar();
+        R.i = k + 1; R.band = p ? presetName(p) : t('ms_current'); R.bandFile = p ? p.name : 'Current view'; R.wait = 0; updateRunbar();
         if (p) await applyPreset(p.id); else tune(view0.c, view0.s, true);
         if (m.gain != null) pushSet({gain: m.gain}, true);
         await api('restart'); WF.key = '';
@@ -211,7 +211,7 @@ async function runMission(m, confirmed) {
           if ((el >= m.dwell * 1000 && S.seq - seq0 >= 2) || el > m.dwell * 1000 + 60000) break;
         }
         if (R.stop) break outer;
-        const res = await saveRecording({name: `${m.name} - ${R.band}`, ...m.outputs, videoS: m.outputs.video_s,
+        const res = await saveRecording({name: `${m.name} - ${R.bandFile}`, ...m.outputs, videoS: m.outputs.video_s,
           map: m.map, sid, mission: m.name, quiet: true});
         R.files += res.n || 0; updateRunbar();
       }

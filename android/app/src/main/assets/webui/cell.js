@@ -13,10 +13,13 @@
 const CELL = {plan: null, sites: [], run: null, last: null, open: null};
 const LEVEL_COL = {strong: '#35e07a', good: '#b6e35a', weak: '#ffb340', very_weak: '#ff7a45', none: '#6f8396'};
 const pad2 = (n) => String(n).padStart(2, '0');
+// folders are named in English ("Point 3"); the screen says it in the UI language
+const ptLabel = (l) => String(l || '').replace(/^Point(?= \d)/, t('cell_point_word'));
 const mhz = (hz) => (hz / 1e6).toFixed(hz % 1e6 ? 1 : 0);
 
 async function cellLoad() {
   try { CELL.plan = await getJSON('/api/cell_plan'); } catch (e) { /* */ }
+  try { CELL.pl = await getJSON('/api/plan'); } catch (e) { CELL.pl = null; }
   try { CELL.sites = await getJSON('/api/cell_sites'); } catch (e) { CELL.sites = []; }
 }
 function cellSite() { return (CELL.plan && CELL.plan.cfg.site) || ''; }
@@ -41,7 +44,9 @@ async function renderCell() {
       src.radio && !src.lost ? `bladeRF ${t('connected')}` : t('cell_no_radio'),
       !src.radio ? btn(t('cell_connect'), connectRadio, 'sm prim') : null),
     h('div', {cls: 'cchk ' + (L.cls === 'ok' ? 'ok' : L.cls === 'none' ? 'bad' : 'warn'), onclick: () => $('b-gps').click()},
-      h('span', {cls: 'dot'}), L.text)));
+      h('span', {cls: 'dot'}), L.text),
+    S.st.cloud && S.st.cloud.enabled ? h('div', {cls: 'cchk ' + (S.st.cloud.error && S.st.cloud.pending ? 'warn' : 'ok'), onclick: () => openPanel('settings')},
+      h('span', {cls: 'dot'}), '☁ ' + (S.st.cloud.pending ? `${S.st.cloud.pending} ${t('cl_waiting')}` : t('cl_all_up'))) : null));
   // site
   const site = h('input', {type: 'text', value: cellSite(), placeholder: t('cell_site_ph'), style: 'width:100%'});
   site.addEventListener('change', async () => { CELL.plan = await api('cell_cfg', {site: site.value.trim()}); renderCell(); });
@@ -50,10 +55,16 @@ async function renderCell() {
     others.length ? h('div', {cls: 'seg', style: 'margin-top:6px'}, ...others.map(s =>
       btn(s.site, async () => { CELL.plan = await api('cell_cfg', {site: s.site}); CELL.last = null; renderCell(); }, 'sm'))) : null,
     h('div', {cls: 'note'}, `${countryName(P.cfg.country)} · ${P.bands.length} ${t('cell_bands')} · ${P.windows.length} ${t('cell_views')}`)));
+  // the plan: which point is next, how far, how much is done
+  const tg = cellTarget();
+  if (CELL.pl && CELL.pl.total) body.append(planCard(tg));
+  else body.append(h('div', {cls: 'seg', style: 'margin-bottom:8px'}, btn('📋 ' + t('pl_load'), loadPlanFile, 'sm')));
   // the button
-  const n = (sitePoints().reduce((a, p) => Math.max(a, p.n || 0), 0)) + 1;
-  const go = h('button', {cls: 'cell-go', disabled: cellSite() ? null : true, onclick: () => cellRun()},
-    h('i', null, '📍'), h('b', null, `${t('cell_sample')} ${n}`), h('small', null, `~${cellEta()} ${t('ms_sec')} · ${t('cell_still')}`));
+  const n = tg ? tg.n : (sitePoints().reduce((a, p) => Math.max(a, p.n || 0), 0)) + 1;
+  const allDone = CELL.pl && CELL.pl.total && !tg;
+  const go = h('button', {cls: 'cell-go' + (allDone ? ' done' : ''), disabled: cellSite() ? null : true, onclick: () => cellGo(tg)},
+    h('i', null, allDone ? '✅' : '📍'), h('b', null, allDone ? t('pl_all_done') : `${t('cell_sample')} ${n}`),
+    h('small', null, tg && tg.name ? tg.name : `~${cellEta()} ${t('ms_sec')} · ${t('cell_still')}`));
   body.append(h('div', {cls: 'cell-go-wrap'}, go, !cellSite() ? h('div', {cls: 'note warn'}, t('cell_need_site')) : null,
     src.sim ? h('div', {cls: 'note warn'}, '⚠ ' + t('al_sim')) : null));
   if (CELL.last) body.append(cellResultCard(CELL.last, true));
@@ -64,7 +75,7 @@ async function renderCell() {
       h('div', {cls: 'list'}, ...pts.slice().reverse().map(p => {
         const act = p.bands.filter(b => b.active).length, nr = p.bands.some(b => b.active && b.best_tech === '5G NR');
         return h('div', {cls: 'li', onclick: () => cellPointModal(cellSite(), p)},
-          h('div', {cls: 't'}, h('b', null, p.label),
+          h('div', {cls: 't'}, h('b', null, ptLabel(p.label)),
             h('small', null, `${p.time ? new Date(p.time * 1000).toLocaleTimeString() : ''} · ${act}/${p.bands.length} ${t('cell_active')}` +
               (nr ? ' · 5G ✓' : '') + (p.location ? '' : ' · ⚠ ' + t('gps_none')))),
           h('span', {cls: 'cdots'}, ...p.bands.map(b => h('i', {style: `background:${LEVEL_COL[b.active ? b.level : 'none']}`, title: b.name}))));
@@ -84,16 +95,110 @@ function cellResultCard(r, fresh) {
     h('span', {cls: 'cs'}, b.active ? `${levelWord(b.level)}` : t('cell_none')),
     h('span', {cls: 'cv', dir: 'ltr'}, b.active && b.best_rsrp != null ? `RSRP≈${Math.round(b.best_rsrp)} dBm` : ''),
     h('span', {cls: 'ct'}, b.active ? (b.carriers.some(c => c.tech === '5G NR') ? '5G' : (b.best_tech || '')) : '')));
-  return box(`${fresh ? '✓ ' : ''}${r.label}${r.aborted ? ' — ' + t('ms_stopped') : ''}`,
+  return box(`${fresh ? '✓ ' : ''}${ptLabel(r.label)}${r.aborted ? ' — ' + t('ms_stopped') : ''}`,
     h('div', {cls: 'note'}, `${act.length}/${r.bands.length} ${t('cell_active')} · 5G: ${nr.length ? '✓ ' + nr.map(b => b.name).join(', ') : '✕'}` +
       (r.location ? '' : ' · ⚠ ' + t('gps_none')) + ` · ${r.images.length} ${t('cell_pics')}`),
     h('div', {cls: 'cres'}, ...rows),
+    photoRow(r.site || cellSite(), r.label, r.photos || []),
     h('div', {cls: 'note'}, t('cell_rsrp_note')));
+}
+
+// ------------------------------------------------------------- photos
+// "How did he measure": optional photos of the place, from the camera or
+// the gallery, stored in the point's folder (and sent to the cloud).
+function photoRow(site, point, photos) {
+  const wrap = h('div', {cls: 'photos'});
+  const url = (n) => `/api/cell_file?site=${encodeURIComponent(site)}&point=${encodeURIComponent(point)}&name=${encodeURIComponent(n)}`;
+  const thumbs = h('div', {cls: 'cimgs'}, ...photos.map(n => h('img', {src: url(n), onclick: (e) => window.open(e.target.src, '_blank')})));
+  const add = (capture) => {
+    const f = h('input', {type: 'file', accept: 'image/*', style: 'display:none', ...(capture ? {capture: 'environment'} : {})});
+    f.addEventListener('change', async () => {
+      const file = f.files[0]; f.remove(); if (!file) return;
+      notify(t('ph_saving'), 'blue', 2000);
+      const blob = await shrinkPhoto(file);
+      const r = await (await fetch(`/api/cell_photo?site=${encodeURIComponent(site)}&point=${encodeURIComponent(point)}`, {method: 'POST', body: blob})).json();
+      if (!r.ok) { notify(r.error || 'error', 'red'); return; }
+      photos.push(r.name); thumbs.append(h('img', {src: url(r.name) + '&v=' + Date.now(), onclick: (e) => window.open(e.target.src, '_blank')}));
+      notify(`✓ ${r.name}`, 'blue');
+      if (CELL.last && CELL.last.label === point) CELL.last.photos = photos;
+    });
+    document.body.append(f); f.click();
+  };
+  wrap.append(h('div', {cls: 'seg'}, h('span', {cls: 'note'}, t('ph_title')),
+    btn('📷 ' + t('ph_camera'), () => add(true), 'sm'), btn('🖼 ' + t('ph_gallery'), () => add(false), 'sm')), thumbs);
+  return wrap;
+}
+async function shrinkPhoto(file, max = 1600) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas'); c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+    return await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  } catch (e) { return file; }
+}
+
+// --------------------------------------------------------------- plan
+function cellTarget() {
+  const pl = CELL.pl; if (!pl || !pl.targets) return null;
+  const pick = typeof PL !== 'undefined' ? PL.next : null;
+  return pl.targets.find(x => x.id === pick && !x.done) || pl.targets.find(x => !x.done) || null;
+}
+function planCard(tg) {
+  const pl = CELL.pl, me = goodFix();
+  const pct = Math.round(100 * pl.done / pl.total);
+  let nav = null;
+  if (tg) {
+    const d = me ? distM(me.lat, me.lon, tg.lat, tg.lon) : null, br = me ? bearing(me.lat, me.lon, tg.lat, tg.lon) : 0;
+    const here = d != null && d <= Math.max(tg.r, (me.acc || 0));
+    nav = h('div', {cls: 'pl-next' + (here ? ' here' : '')},
+      h('div', {cls: 'pl-arrow', style: `transform:rotate(${br}deg)`}, me ? '⬆' : '?'),
+      h('div', {cls: 't'}, h('small', null, t('pl_next')), h('b', null, `${tg.n} ${tg.name || ''}`),
+        h('span', {dir: 'ltr'}, d == null ? t('gps_none') : here ? '✓ ' + t('pl_here') : `${fmtDist(d)} · ${compass(br)}`)));
+  }
+  const chips = h('div', {cls: 'pl-chips'}, ...pl.targets.map(x => h('button', {cls: 'pl-chip' + (x.done ? ' done' : '') + (tg && x.id === tg.id ? ' next' : ''),
+    title: x.name, onclick: () => { if (!x.done) { PL.next = x.id; renderCell(); } else notify(`${x.n} ${x.name || ''}: ✓ ${t('pl_done')}`, 'blue'); }}, x.done ? '✓' : String(x.n))));
+  return h('div', {cls: 'pl-card'},
+    h('div', {cls: 'pl-head'}, h('b', null, '📋 ' + pl.name), h('span', {dir: 'ltr'}, `${pl.done}/${pl.total}`)),
+    h('div', {cls: 'pbar big'}, h('i', {style: `width:${pct}%`})),
+    h('div', {cls: 'note'}, `${pl.done} ${t('pl_done_n')} · ${pl.total - pl.done} ${t('pl_left_n')}`),
+    pl.notes ? h('div', {cls: 'pl-notes'}, pl.notes) : null,
+    nav, chips,
+    h('div', {cls: 'seg', style: 'margin-top:6px'},
+      btn('🗺 ' + t('cell_on_map'), () => cellShowMap(pl.sid), 'sm'),
+      btn('📋 ' + t('pl_load'), loadPlanFile, 'sm')));
+}
+function loadPlanFile() {
+  pickText(async (text) => {
+    let r;
+    try { r = await api('plan_load', {text}); } catch (e) { r = {ok: false}; }
+    if (!r || !r.ok) { notify(t('pl_bad_file') + (r && r.error ? ': ' + r.error : ''), 'red', 6000); return; }
+    PL.next = null; CELL.last = null; await cellLoad();
+    notify(`📋 ${r.plan.name}: ${r.plan.total} ${t('pl_points')}`, 'blue', 6000);
+    renderCell();
+  });
+}
+// before sampling a plan point: is the user there?
+async function cellGo(tg) {
+  if (!tg) { if (CELL.pl && CELL.pl.total) { notify(t('pl_all_done'), 'blue'); return; } cellRun({}); return; }
+  const me = goodFix();
+  const d = me ? distM(me.lat, me.lon, tg.lat, tg.lon) : null;
+  if (d != null && d <= Math.max(tg.r, me.acc || 0)) { cellRun({target: tg.id}); return; }
+  const choice = await modal((b, close) => {
+    b.append(h('h3', null, `📍 ${tg.n} ${tg.name || ''}`),
+      h('div', {cls: 'warnbox'}, d == null ? t('pl_no_gps_q') : t('pl_far_q').replace('{d}', fmtDist(d)).replace('{acc}', Math.round(me.acc || 0))),
+      h('div', {cls: 'modal-actions', style: 'flex-direction:column;align-items:stretch'},
+        btn('✋ ' + t('pl_use_plan'), () => close('plan'), 'prim'),
+        btn(d == null ? t('pl_no_pos') : t('pl_use_gps'), () => close('gps')),
+        btn(t('cancel'), () => close(null))));
+  });
+  if (choice === 'plan') cellRun({target: tg.id, usePlan: true});
+  else if (choice === 'gps') cellRun({target: tg.id});
 }
 
 function cellPointModal(site, p) {
   modal((b, close) => {
-    b.append(h('h3', null, `${site} — ${p.label}`),
+    b.append(h('h3', null, `${site} — ${ptLabel(p.label)}`),
       h('div', {cls: 'note'}, p.time ? new Date(p.time * 1000).toLocaleString() : '', ' · ',
         h('bdi', {dir: 'ltr'}, p.location ? `${p.location.lat.toFixed(6)}, ${p.location.lon.toFixed(6)}` : t('gps_none'))),
       h('div', {cls: 'cres'}, ...p.bands.map(bd => h('div', {cls: 'crow'},
@@ -103,6 +208,7 @@ function cellPointModal(site, p) {
         h('span', {cls: 'ct'}, bd.active ? bd.best_tech || '' : '')))),
       h('div', {cls: 'cimgs'}, ...p.images.map(n => h('img', {src: `/api/cell_file?site=${encodeURIComponent(site)}&point=${encodeURIComponent(p.label)}&name=${encodeURIComponent(n)}`,
         title: n, onclick: (e) => window.open(e.target.src, '_blank')}))),
+      photoRow(site, p.label, p.photos || []),
       h('div', {cls: 'modal-actions'},
         btn(t('del'), async () => { if (await confirmBox(t('cell_del_q'))) { await api('cell_delete', {site, point: p.label}); close(); await cellLoad(); renderCell(); } }, 'danger'),
         btn('OK', () => close(), 'prim')));
@@ -128,7 +234,7 @@ function renderCellRun(body) {
   const R = CELL.run;
   const done = R.views.filter(v => v.state !== 'wait').length;
   body.append(h('div', {cls: 'cell-run'},
-    h('h3', null, `📍 ${t('cell_sampling')} ${R.label || ''}`),
+    h('h3', null, `📍 ${t('cell_sampling')} ${ptLabel(R.label)}`),
     h('div', {cls: 'note'}, t('cell_still_long')),
     h('div', {cls: 'pbar'}, h('i', {style: `width:${Math.round(100 * done / R.views.length)}%`})),
     h('canvas', {id: 'cell-live'}),
@@ -168,7 +274,7 @@ async function cellJpeg(R, w, v, idx) {
   await fetch(`/api/cell_img?run=${encodeURIComponent(R.run)}&name=${encodeURIComponent(name)}`, {method: 'POST', body: blob});
 }
 
-async function cellRun() {
+async function cellRun(opt = {}) {
   if (CELL.run || (typeof MS !== 'undefined' && MS.run)) { notify(t('ms_busy'), 'orange'); return; }
   await cellLoad();
   const plan = CELL.plan, cfg = plan.cfg;
@@ -182,7 +288,7 @@ async function cellRun() {
   try {
     pushSet({traces: ['Live', 'Max Hold', 'Average', 'Off'], avg_count: Math.max(3, cfg.sweeps), rbw_auto: true, running: true}, true);
     S.set.running = true;
-    const st = await api('cell_start', {site: cfg.site, label: t('cell_point_word'), lang: S.ui.lang});
+    const st = await api('cell_start', {site: cfg.site, label: 'Point', lang: S.ui.lang, target: opt.target || '', use_target_pos: !!opt.usePlan});
     R.run = st.run; R.label = st.label; renderCell();
     for (let i = 0; i < st.windows.length && !R.stop; i++) {
       const w = st.windows[i], V = R.views[i];
@@ -233,8 +339,9 @@ async function cellRun() {
     CELL.run = null;
     if (result && result.ok) {
       CELL.last = result;
+      if (typeof PL !== 'undefined') PL.next = null;     // the next undone point follows by itself
       const act = result.bands.filter(b => b.active).length;
-      notify(`✓ ${result.label}: ${act}/${result.bands.length} ${t('cell_active')} · ${result.images.length} ${t('cell_pics')}`, 'blue', 8000);
+      notify(`✓ ${ptLabel(result.label)}: ${act}/${result.bands.length} ${t('cell_active')} · ${result.images.length} ${t('cell_pics')}`, 'blue', 8000);
       if (!result.location) notify(t('rec_no_loc'), 'orange', 8000);
     }
     await cellLoad();

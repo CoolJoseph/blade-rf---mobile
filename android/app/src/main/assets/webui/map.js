@@ -121,6 +121,7 @@ function fitView() {
   }
   if (MV.img && MV.A) for (const [px, py] of [[0, 0], [MV.img.width, 0], [0, MV.img.height], [MV.img.width, MV.img.height]]) { const [X, Y] = applyA(MV.A, px, py); xs.push(X); ys.push(Y); }
   for (const p of geoPoints()) { xs.push(mercX(p.lon)); ys.push(mercY(p.lat)); }
+  for (const p of ((MV.sv && MV.sv.targets) || [])) { xs.push(mercX(p.lon)); ys.push(mercY(p.lat)); }
   if (!xs.length && MV.loc) { xs.push(mercX(MV.loc.lon)); ys.push(mercY(MV.loc.lat)); }
   if (!xs.length) return;
   const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
@@ -250,6 +251,7 @@ function drawMap() {
     if (snap && p.name) { ctx.font = 'bold 11px system-ui'; ctx.fillStyle = '#fff'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
       ctx.strokeStyle = '#000'; ctx.lineWidth = 3; ctx.strokeText(p.name, x + 11, y); ctx.fillText(p.name, x + 11, y); }
   }
+  if (typeof drawTargets === 'function') drawTargets(ctx, W, H);     // the survey plan (planui.js)
   // me
   if (MV.loc) {
     const [x, y] = toScr(mercX(MV.loc.lon), mercY(MV.loc.lat));
@@ -402,6 +404,7 @@ function mapTap(x, y) {
   if (MV.placing) { MV.placing = false; $('m-place').classList.remove('on'); hideBanner(); saveDialog({lat: latOf(Y), lon: lonOf(X)}); return; }
   if (MV.moving) { const p = MV.moving; MV.moving = null; hideBanner();
     api('point_op', {sid: MV.sid, id: p.id, what: 'move', lat: latOf(Y), lon: lonOf(X)}).then(() => loadSurvey(MV.sid)); return; }
+  if (typeof targetTap === 'function' && targetTap(x, y, latOf(Y), lonOf(X))) return;
   let best = null, bd = 16;
   for (const p of geoPoints()) {
     const [px, py] = toScr(mercX(p.lon), mercY(p.lat)), d = Math.hypot(px - x, py - y);
@@ -750,6 +753,7 @@ $('m-place').onclick = () => { MV.placing = !MV.placing; $('m-place').classList.
 $('m-me').onclick = () => { MV.follow = true; if (MV.loc) { MV.v.x = mercX(MV.loc.lon); MV.v.y = mercY(MV.loc.lat); MV.v.res = Math.min(MV.v.res, 2); } MV.dirty = true; };
 $('m-survey').onclick = async () => { MV.list = (await getJSON('/api/surveys')).list; openPanel('surveys'); };
 $('m-layers').onclick = () => openPanel('mapset');
+$('m-plan').onclick = () => openPanel('plan');
 
 // ---------------------------------------------------------------- tabs
 function resizeMap() {

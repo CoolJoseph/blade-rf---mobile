@@ -131,6 +131,18 @@ public class MainActivity extends ComponentActivity {
                                              FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = cb;
+                // <input capture>: the camera itself (a photo of where the sample was taken)
+                if (params != null && params.isCaptureEnabled()) {
+                    try {
+                        File dir = new File(getFilesDir(), "camera");
+                        dir.mkdirs();
+                        camFile = new File(dir, "cap_" + System.currentTimeMillis() + ".jpg");
+                        camera.launch(FileProvider.getUriForFile(MainActivity.this, getPackageName() + ".files", camFile));
+                        return true;
+                    } catch (Exception e) {
+                        Log.w(TAG, "camera", e);      // no camera app: fall back to the picker
+                    }
+                }
                 pickKind = "upload";
                 List<String> types = new ArrayList<>();
                 if (params != null && params.getAcceptTypes() != null)
@@ -225,9 +237,15 @@ public class MainActivity extends ComponentActivity {
             fpgaDir.mkdirs();
             try {
                 String[] names = getAssets().list("fpga");
+                // The APK's image replaces an older APK image (marked by
+                // ".from_apk"), but never one the user loaded by hand.
+                File mark = new File(fpgaDir, ".from_apk");
                 if (names != null) for (String n : names) {
                     File out = new File(fpgaDir, n);
-                    if (!out.exists()) copy(getAssets().open("fpga/" + n), new FileOutputStream(out));
+                    if (!out.exists() || mark.exists()) {
+                        copy(getAssets().open("fpga/" + n), new FileOutputStream(out));
+                        new FileOutputStream(mark).close();
+                    }
                 }
             } catch (Exception ignored) { }
 
@@ -241,7 +259,10 @@ public class MainActivity extends ComponentActivity {
             if (dev != null && usb.hasPermission(dev) && !sim) fd = openUsb(dev);
             String lib = new File(getApplicationInfo().nativeLibraryDir, "libbladeRF.so").getAbsolutePath();
             port = m.callAttr("start_server", appData.getAbsolutePath(), webDir.getAbsolutePath(),
-                0, lib, sim, fd, TimeZone.getDefault().getID()).toInt();
+                0, lib, sim, fd, TimeZone.getDefault().getID(),
+                // the device's ID for activation (per device + app signing key)
+                android.provider.Settings.Secure.getString(getContentResolver(),
+                    android.provider.Settings.Secure.ANDROID_ID)).toInt();
             runOnUiThread(() -> web.loadUrl("http://127.0.0.1:" + port + "/"));
             final UsbDevice d = dev;
             if (dev != null && fd < 0 && !sim) runOnUiThread(() -> askPermission(d));
@@ -353,6 +374,17 @@ public class MainActivity extends ComponentActivity {
 
     // --------------------------------------------------------- file pickers
 
+    private File camFile;
+    private final ActivityResultLauncher<Uri> camera =
+        registerForActivityResult(new ActivityResultContracts.TakePicture(), ok -> {
+            Uri[] res = null;
+            if (Boolean.TRUE.equals(ok) && camFile != null && camFile.length() > 0) {
+                res = new Uri[]{FileProvider.getUriForFile(this, getPackageName() + ".files", camFile)};
+            }
+            if (fileCallback != null) fileCallback.onReceiveValue(res);
+            fileCallback = null;
+        });
+
     private final ActivityResultLauncher<String[]> picker =
         registerForActivityResult(new ActivityResultContracts.OpenDocument(), this::onPicked);
 
@@ -372,8 +404,18 @@ public class MainActivity extends ComponentActivity {
                     dir.mkdirs();
                     File out = new File(dir, "hostedxA4.rbf");
                     copy(getContentResolver().openInputStream(uri), new FileOutputStream(out));
+                    new File(dir, ".from_apk").delete();      // loaded by hand: an update must not replace it
                     toast("FPGA image saved (" + (out.length() / 1024) + " kB)");
                     if (usbDev != null) connectUsb(usbDev);
+                } else if ("license".equals(kind) || "text".equals(kind)) {
+                    StringBuilder sb = new StringBuilder();
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(
+                            getContentResolver().openInputStream(uri), StandardCharsets.UTF_8))) {
+                        String line;
+                        while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                    }
+                    String fn = "license".equals(kind) ? "onLicensePicked" : "onTextPicked";
+                    js("window." + fn + " && window." + fn + "(" + JSONObject.quote(sb.toString()) + ")");
                 } else if ("presets".equals(kind)) {
                     StringBuilder sb = new StringBuilder();
                     try (BufferedReader r = new BufferedReader(new InputStreamReader(
@@ -587,6 +629,17 @@ public class MainActivity extends ComponentActivity {
         @JavascriptInterface
         public void pickFpga() {
             runOnUiThread(() -> { pickKind = "fpga"; picker.launch(new String[]{"*/*"}); });
+        }
+
+        /** A plan (.npbplan), KML or CSV file -> window.onTextPicked(text). */
+        @JavascriptInterface
+        public void pickText() {
+            runOnUiThread(() -> { pickKind = "text"; picker.launch(new String[]{"*/*"}); });
+        }
+
+        @JavascriptInterface
+        public void pickLicense() {
+            runOnUiThread(() -> { pickKind = "license"; picker.launch(new String[]{"*/*"}); });
         }
 
         @JavascriptInterface

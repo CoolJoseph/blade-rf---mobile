@@ -41,6 +41,8 @@ function renderHome() {
   const L = locState();
   box.append(pill(L.cls === 'ok' ? 'ok' : L.cls === 'none' ? 'bad' : 'warn', L.text));
   if (MS.run) box.append(pill('bad', `● ${t('ms_running')}: ${MS.run.m.name}`));
+  const C = st.cloud; if (C && C.enabled) box.append(pill(C.error && C.pending ? 'warn' : 'ok', '☁ ' + (C.pending ? `${C.pending} ${t('cl_waiting')}` : t('cl_all_up'))));
+  const Lc = st.license; if (Lc && Lc.days_left != null && Lc.days_left <= 14) box.append(pill(Lc.days_left <= 3 ? 'bad' : 'warn', t('lic_soon').replace('{n}', Lc.days_left)));
   const red = [...AL.active.values()].filter(a => a.level === 'red').length;
   if (red) box.append(h('button', {cls: 'hs bad', onclick: () => { setScreen('spec'); openPanel('alerts'); }}, h('span', {cls: 'dot'}), `${red} ⛔`));
   applyMode();
@@ -129,7 +131,8 @@ function locStatusBox() {
 
 // ---------------------------------------------------------------- start
 (async function startScreens() {
-  for (let i = 0; i < 100 && !S.st; i++) await sleep(100);
+  for (let i = 0; i < 100 && !S.st && !S.locked; i++) await sleep(100);
+  if (S.locked) return;
   startLocation();                       // location from the very start, not only on the map
   setInterval(updateLocUi, 1500);
   updateLocUi();

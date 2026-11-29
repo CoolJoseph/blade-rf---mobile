@@ -101,7 +101,7 @@ const I18N = {
     ms_cont_text: 'A continuous mission keeps going until you press Stop:\n\n• Battery: the screen stays on, the GPS and the USB link to the bladeRF work all the time — the phone battery drains much faster than usual. Use a power bank.\n• Storage: every round saves files again — see the estimate below.\n• Heat: phone and bladeRF warm up during long runs; keep them ventilated.\n• Do not close the app or lock the phone while it runs.',
     ms_cont_ok: 'Yes, continuous', ms_est: 'Estimate', ms_per_round: 'per round', ms_per_hour: 'per hour', ms_round_t: 'one round takes about',
     ms_running: 'Mission', ms_round: 'round', ms_band: 'band', ms_done: 'Mission finished', ms_stopped: 'Mission stopped', ms_files: 'files', ms_need_name: 'Give the mission a name',
-    copy_to: 'Copy to…',
+    copy_to: 'Copy to…', lic_box: 'License', lic_to: 'Licensed to', lic_exp: 'Valid until', lic_never: 'no expiry', lic_dev: 'Device ID',
     ms_busy: 'A mission is already running', ms_last: 'last run', ms_waiting: 'next round in',
 
     // ---- v1.3 cellular survey
@@ -122,6 +122,27 @@ const I18N = {
     cell_thr: 'Threshold above noise', cell_sweeps: 'Sweeps per view', cell_save_empty: 'Also save pictures of empty views',
     cell_detect_note: 'Lower threshold = finds weaker signals, but more false alarms. More sweeps = steadier result, slower.',
     cl_best: 'Best of all bands', cl_only: 'only', cl_metric: 'Survey metric (expert)',
+
+    // ---- v1.6 plan, photos, cloud, license expiry
+    p_plan: 'Survey plan (admin)', p_target: 'Plan point', pl_status: 'Status', pl_done: 'sampled', pl_todo: 'to do', pl_dist: 'From me',
+    pl_sample_this: 'Sample this point', pl_make_next: 'Make it the next point', pl_samples: 'Samples here', pl_points: 'points',
+    pl_editor_note: 'Mark the points you want measured. Tap the map to add, or import a KML (Google Earth) / CSV (name, lat, lon). Then export one plan file for the field user.',
+    pl_add_tap: 'Add by tapping the map', pl_add_hint: 'Tap the map where a point should be measured. 📋 again to stop.', pl_add_here: 'Add my position',
+    pl_import: 'Import KML / CSV', pl_name_ph: 'name, e.g. Gate A', pl_radius: '“At the point” radius',
+    pl_notes_ph: 'Notes for the field user (e.g. stand by the window, hold the antenna up)', pl_export_t: 'Plan file for the field user',
+    pl_incl_cloud: 'Include the cloud settings (the user configures nothing)', pl_export: 'Export plan file',
+    pl_export_note: 'The file holds the points, the map picture with its calibration, the band plan and your notes.',
+    pl_load: 'Load plan', pl_all_done: 'All points done', pl_next: 'Next point', pl_here: 'you are at the point',
+    pl_done_n: 'done', pl_left_n: 'left', pl_bad_file: 'Not a valid plan file',
+    pl_no_gps_q: 'There is no GPS fix (often indoors). Are you standing at this point?',
+    pl_far_q: 'By GPS you are {d} from this point (GPS accuracy ±{acc} m). Indoors GPS is often wrong — are you at the point?',
+    pl_use_plan: 'I am at the point — use the plan position', pl_no_pos: 'Sample without a position', pl_use_gps: 'Sample here with the GPS position',
+    ph_saving: 'Saving the photo…', ph_title: 'Photos of the place (optional):', ph_camera: 'Camera', ph_gallery: 'Gallery',
+    cl_title: 'Cloud upload', cl_off: 'off — files are saved on this device only', cl_on: 'on', cl_waiting: 'waiting to upload', cl_all_up: 'all uploaded',
+    cl_last: 'last contact', cl_retry: 'Upload now', cl_enable: 'Upload to the cloud (in the background)', cl_url: 'Address',
+    cl_test: 'Test connection', cl_test_ok: 'the receiver answered', cl_problem: 'Cloud: {n} files not uploaded yet',
+    cl_note: 'Files are always saved here first; without network they wait and go later. Setup: docs/cloud (Google Drive + Sheet).',
+    lic_soon: 'License ends in {n} days', lic_soon_d: 'Valid until {d}. Ask the administrator for a new license file in time.',
   },
   he: {
     center: 'מרכז', span: 'Span', start: 'התחלה', stop: 'סוף',
@@ -221,7 +242,7 @@ const I18N = {
     ms_cont_text: 'משימה רציפה ממשיכה עד שלוחצים עצור:\n\n• סוללה: המסך נשאר דולק, ה-GPS וחיבור ה-USB ל-bladeRF פועלים כל הזמן — הסוללה של הטלפון תתרוקן הרבה יותר מהר מהרגיל. מומלץ מטען נייד.\n• אחסון: כל סבב שומר קבצים מחדש — ראה הערכה למטה.\n• חום: הטלפון וה-bladeRF מתחממים בהפעלה ארוכה; לשמור על אוורור.\n• לא לסגור את האפליקציה ולא לנעול את הטלפון בזמן הריצה.',
     ms_cont_ok: 'כן, רציף', ms_est: 'הערכה', ms_per_round: 'לסבב', ms_per_hour: 'לשעה', ms_round_t: 'סבב אחד לוקח בערך',
     ms_running: 'משימה', ms_round: 'סבב', ms_band: 'תחום', ms_done: 'המשימה הסתיימה', ms_stopped: 'המשימה נעצרה', ms_files: 'קבצים', ms_need_name: 'תן שם למשימה',
-    copy_to: 'העתק אל…',
+    copy_to: 'העתק אל…', lic_box: 'רישיון', lic_to: 'רשום על שם', lic_exp: 'בתוקף עד', lic_never: 'ללא תפוגה', lic_dev: 'מזהה מכשיר',
     ms_busy: 'כבר רצה משימה', ms_last: 'ריצה אחרונה', ms_waiting: 'הסבב הבא בעוד',
 
     // ---- v1.3 cellular survey
@@ -242,5 +263,26 @@ const I18N = {
     cell_thr: 'סף מעל הרעש', cell_sweeps: 'סריקות לכל תצוגה', cell_save_empty: 'לשמור תמונות גם של תצוגות ריקות',
     cell_detect_note: 'סף נמוך יותר = מוצא אותות חלשים יותר, אבל יותר התראות שווא. יותר סריקות = תוצאה יציבה יותר, אבל איטי יותר.',
     cl_best: 'הטוב מכל התחומים', cl_only: 'בלבד', cl_metric: 'מדד הסקר (מומחה)',
+
+    // ---- v1.6 plan, photos, cloud, license expiry
+    p_plan: 'תכנית סקר (מנהל)', p_target: 'נקודת תכנית', pl_status: 'מצב', pl_done: 'נדגמה', pl_todo: 'לביצוע', pl_dist: 'ממני',
+    pl_sample_this: 'דגום את הנקודה הזו', pl_make_next: 'קבע כנקודה הבאה', pl_samples: 'דגימות כאן', pl_points: 'נקודות',
+    pl_editor_note: 'סמן את הנקודות שאתה רוצה שיימדדו: לחיצה על המפה מוסיפה נקודה, או ייבוא KML (מ-Google Earth) או CSV (שם, lat, lon). בסוף מייצאים קובץ תכנית אחד למשתמש בשטח.',
+    pl_add_tap: 'הוסף בלחיצה על המפה', pl_add_hint: 'לחץ על המפה במקום שבו צריך למדוד. לחיצה נוספת על 📋 מסיימת.', pl_add_here: 'הוסף את המיקום שלי',
+    pl_import: 'ייבוא KML / CSV', pl_name_ph: 'שם, למשל שער א׳', pl_radius: 'רדיוס ״הגעתי לנקודה״',
+    pl_notes_ph: 'הערות למשתמש בשטח (למשל לעמוד ליד החלון, להרים את האנטנה)', pl_export_t: 'קובץ תכנית למשתמש בשטח',
+    pl_incl_cloud: 'לכלול את הגדרות הענן (המשתמש לא מגדיר כלום)', pl_export: 'ייצוא קובץ תכנית',
+    pl_export_note: 'הקובץ כולל את הנקודות, את תמונת המפה עם הכיול, את תכנית התדרים ואת ההערות שלך.',
+    pl_load: 'טען תכנית', pl_all_done: 'כל הנקודות בוצעו', pl_next: 'הנקודה הבאה', pl_here: 'אתה בנקודה',
+    pl_done_n: 'בוצעו', pl_left_n: 'נשארו', pl_bad_file: 'זה לא קובץ תכנית תקין',
+    pl_no_gps_q: 'אין קליטת GPS (קורה הרבה בתוך מבנים). האם אתה עומד בנקודה הזו?',
+    pl_far_q: 'לפי ה-GPS אתה במרחק {d} מהנקודה (דיוק GPS ‏±{acc} מ׳). בתוך מבנים ה-GPS טועה הרבה — האם אתה בנקודה?',
+    pl_use_plan: 'אני בנקודה — השתמש במיקום מהתכנית', pl_no_pos: 'דגום בלי מיקום', pl_use_gps: 'דגום כאן עם מיקום ה-GPS',
+    ph_saving: 'שומר את התמונה…', ph_title: 'תמונות של המקום (לא חובה):', ph_camera: 'מצלמה', ph_gallery: 'גלריה',
+    cl_title: 'העלאה לענן', cl_off: 'כבוי — הקבצים נשמרים רק במכשיר', cl_on: 'פעיל', cl_waiting: 'ממתינים להעלאה', cl_all_up: 'הכל עלה',
+    cl_last: 'קשר אחרון', cl_retry: 'העלה עכשיו', cl_enable: 'להעלות לענן (ברקע)', cl_url: 'כתובת',
+    cl_test: 'בדיקת חיבור', cl_test_ok: 'השרת ענה', cl_problem: 'ענן: {n} קבצים עוד לא עלו',
+    cl_note: 'הקבצים נשמרים קודם במכשיר. כשאין רשת הם מחכים ועולים אחר כך. הקמה: docs/cloud (Google Drive + Sheet).',
+    lic_soon: 'הרישיון מסתיים בעוד {n} ימים', lic_soon_d: 'בתוקף עד {d}. בקש מהמנהל קובץ רישיון חדש בזמן.',
   },
 };
