@@ -38,14 +38,29 @@ MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".csv"
 MAX_FILE = 40 * 1024 * 1024
 
 
+_CTX = []
+
+
 def _ctx():
-    """HTTPS context. Android's Python may lack the system CA list: use
-    certifi's when it is installed."""
-    try:
-        import certifi
-        return ssl.create_default_context(cafile=certifi.where())
-    except Exception:
-        return ssl.create_default_context()
+    """HTTPS context. On a PC Python uses the system's certificates. On the
+    phone the app's Python has none, so it uses cacert.pem (Mozilla's list,
+    from certifi) that ships next to this file -- read with pkgutil, which
+    works inside the APK too."""
+    if _CTX:
+        return _CTX[0]
+    ctx = None
+    if "ANDROID_ROOT" in os.environ:
+        try:
+            import pkgutil
+            pem = pkgutil.get_data(__name__, "cacert.pem")
+            if pem:
+                ctx = ssl.create_default_context(cadata=pem.decode("ascii"))
+        except Exception:
+            traceback.print_exc()
+    if ctx is None:
+        ctx = ssl.create_default_context()
+    _CTX.append(ctx)
+    return ctx
 
 
 class Cloud:

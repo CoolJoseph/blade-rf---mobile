@@ -76,7 +76,6 @@ chaquopy {
         System.getenv("CHAQUOPY_PYTHON")?.let { buildPython(it) }
         pip {
             install("numpy")
-            install("certifi")      // HTTPS certificates for the cloud upload
         }
     }
 }
