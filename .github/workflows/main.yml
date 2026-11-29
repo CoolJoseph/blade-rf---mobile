@@ -77,10 +77,11 @@ jobs:
         continue-on-error: true
         run: |
           mkdir -p android/app/src/main/assets/fpga
-          for u in https://www.nuand.com/fpga/hostedxA4-latest.rbf \
-                   https://www.nuand.com/fpga/v0.16.0/hostedxA4.rbf \
-                   https://www.nuand.com/fpga/v0.15.3/hostedxA4.rbf \
-                   https://nuand.com/fpga/hostedxA4-latest.rbf; do
+          # v0.15.3 first: it works with FX3 firmware 2.4.x, which is what
+          # our boards run (0.16 needs firmware >= 2.5 -> "update required").
+          for u in https://www.nuand.com/fpga/v0.15.3/hostedxA4.rbf \
+                   https://nuand.com/fpga/v0.15.3/hostedxA4.rbf \
+                   https://www.nuand.com/fpga/v0.15.0/hostedxA4.rbf; do
             if curl -fsSL --retry 2 -o /tmp/fpga.rbf "$u" && [ "$(stat -c%s /tmp/fpga.rbf)" -gt 1000000 ]; then
               mv /tmp/fpga.rbf android/app/src/main/assets/fpga/hostedxA4.rbf
               echo "FPGA image from $u: $(stat -c%s android/app/src/main/assets/fpga/hostedxA4.rbf) bytes"
@@ -88,6 +89,14 @@ jobs:
             fi
           done
           ls -la android/app/src/main/assets/fpga
+          mkdir -p fpga_out && cp android/app/src/main/assets/fpga/hostedxA4.rbf fpga_out/ 2>/dev/null || true
+
+      - uses: actions/upload-artifact@v6
+        continue-on-error: true
+        with:
+          name: NPBRF FPGA hostedxA4 v0.15.3
+          path: fpga_out/hostedxA4.rbf
+          if-no-files-found: warn
 
       - name: Build debug APK
         working-directory: android
@@ -96,7 +105,14 @@ jobs:
         run: |
           chmod +x gradlew
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          ./gradlew --no-daemon assembleDebug
+          # On failure, Gradle's "What went wrong" is also posted as an
+          # annotation: visible on the run page without signing in.
+          set -o pipefail
+          if ! ./gradlew --no-daemon assembleDebug 2>&1 | tee /tmp/gradle.log; then
+            awk '/What went wrong/{f=1} f&&n<25{print; n++}' /tmp/gradle.log | sed 's/%/%25/g' | tr '\n' '\r' | sed 's/\r/%0A/g' | xargs -0 -I{} echo "::error title=Gradle build failed::{}"
+            grep -E "error:|e: |FAILED" /tmp/gradle.log | head -15 | while read -r l; do echo "::error::$l"; done
+            exit 1
+          fi
 
       - name: Fetch the bladeRF FX3 firmware (for flashing from a PC)
         continue-on-error: true
